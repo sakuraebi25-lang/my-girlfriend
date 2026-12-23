@@ -40,7 +40,21 @@ serve(async (req) => {
       }
     );
 
-    const data = await geminiRes.json();
+   const data = await geminiRes.json();
+if (!geminiRes.ok) {
+  return new Response(JSON.stringify({ error: data }), {
+    status: geminiRes.status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+const reply =
+  data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "うまく返事を作れなかったよ。";
+
+return new Response(JSON.stringify({ reply }), {
+  headers: { ...corsHeaders, "Content-Type": "application/json" },
+});
+ const data = await geminiRes.json();
     const reply =
       data?.candidates?.[0]?.content?.parts?.[0]?.text ?? "うまく返事を作れなかったよ。";
 
