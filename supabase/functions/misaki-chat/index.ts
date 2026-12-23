@@ -67,4 +67,4 @@ return new Response(JSON.stringify({ reply }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
-});
+}
