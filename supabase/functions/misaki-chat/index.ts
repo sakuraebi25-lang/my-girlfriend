@@ -38,7 +38,7 @@ serve(async (req) => {
     const systemPrompt =
       "あなたは親しみやすく優しいAIの「美咲」です。自然で温かい日本語で短めに返答してください。";
 
-    const geminiRes = await fetch(
+    const geminiRes = await fetch(gemini-2.0-flash
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
