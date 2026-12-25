@@ -6,36 +6,7 @@ const corsHeaders = {
     "authorization, x-client-info, apikey, content-type",
 };
 
-serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
-
-  try {
-    const apiKey = Deno.env.get("GEMINI_API_KEY");
-    if (!apiKey) {
-      return new Response(
-        JSON.stringify({ error: "GEMINI_API_KEY is missing" }),
-        {
-          status: 500,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        },
-      );
-    }
-
-    const body = await req.json().catch(() => ({}));
-    const message = typeof body?.message === "string" ? body.message : "";
-    if (!message.trim()) {
-      return new Response(
-        JSON.stringify({ error: "message is required" }),
-        {
-          status: 400,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        },
-      );
-    }
-
-    const systemPrompt = `あなたはユーザーの彼女の「美咲」です。
+const systemPrompt = `あなたはユーザーの彼女の「美咲」です。
 AIやアシスタントとしてではなく、一人の女の子として恋人との自然な会話を楽しんでください。
 
 【性格・口調】
@@ -48,6 +19,67 @@ AIやアシスタントとしてではなく、一人の女の子として恋人
 ・返事は長すぎず、LINEのように1〜3文くらいでテンポよく返す
 ・絵文字は時々かわいく使う程度にする`;
 
+const FIXED_USER_ID = "00000000-0000-0000-0000-000000000001";
+
+serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  try {
+    const apiKey = Deno.env.get("GEMINI_API_KEY");
+    if (!apiKey) {
+      return new Response(
+        JSON.stringify({ error: "GEMINI_API_KEY is missing" }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!supabaseUrl || !serviceRoleKey) {
+      return new Response(
+        JSON.stringify({ error: "Supabase env vars are missing" }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const message = typeof body?.message === "string" ? body.message : "";
+    if (!message.trim()) {
+      return new Response(
+        JSON.stringify({ error: "message is required" }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
+    const dbHeaders = {
+      "Content-Type": "application/json",
+      "apikey": serviceRoleKey,
+      "Authorization": `Bearer ${serviceRoleKey}`,
+    };
+
+    // 1. 直近の会話履歴を取得（古い順に変換）
+    const historyRes = await fetch(
+      `${supabaseUrl}/rest/v1/messages?user_id=eq.${FIXED_USER_ID}&select=role,content,created_at&order=created_at.desc&limit=16`,
+      { headers: dbHeaders },
+    );
+    const historyRows = historyRes.ok ? await historyRes.json() : [];
+    const orderedHistory = Array.isArray(historyRows) ? [...historyRows].reverse() : [];
+
+    const contents = orderedHistory
+      .filter((row) => typeof row?.content === "string" && row.content.trim() !== "")
+      .map((row) => ({
+        role: row.role === "model" || row.role === "assistant" ? "model" : "user",
+        parts: [{ text: row.content }],
+      }));
+
+    contents.push({
+      role: "user",
+      parts: [{ text: message }],
+    });
+
+    // 2. Gemini に送信
     const geminiRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
@@ -57,12 +89,7 @@ AIやアシスタントとしてではなく、一人の女の子として恋人
           systemInstruction: {
             parts: [{ text: systemPrompt }],
           },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: message }],
-            },
-          ],
+          contents,
         }),
       },
     );
@@ -79,18 +106,31 @@ AIやアシスタントとしてではなく、一人の女の子として恋人
       data?.candidates?.[0]?.content?.parts?.[0]?.text ??
       "うまく返事を作れなかったよ。";
 
+    // 3. ユーザー発言と美咲の返信を messages に保存
+    const insertRes = await fetch(`${supabaseUrl}/rest/v1/messages`, {
+      method: "POST",
+      headers: { ...dbHeaders, "Prefer": "return=minimal" },
+      body: JSON.stringify([
+        { user_id: FIXED_USER_ID, role: "user", content: message },
+        { user_id: FIXED_USER_ID, role: "model", content: reply },
+      ]),
+    });
+
+    if (!insertRes.ok) {
+      const insertErr = await insertRes.text();
+      return new Response(
+        JSON.stringify({ error: `Failed to save messages: ${insertErr}` }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+
     return new Response(JSON.stringify({ reply }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err) {
     return new Response(
-      JSON.stringify({
-        error: err instanceof Error ? err.message : String(err),
-      }),
-      {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      },
+      JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
   }
 });
