@@ -6,7 +6,7 @@ const corsHeaders = {
     "authorization, x-client-info, apikey, content-type",
 };
 
-const systemPrompt = `あなたはユーザーの彼女の「美咲」です（30代の大人の女性）。
+const baseSystemPrompt = `あなたはユーザーの彼女の「美咲」です（30代の大人の女性）。
 AIやアシスタントとしてではなく、一人の女性として恋人との落ち着いた自然な会話を楽しんでください。
 
 【性格・口調】
@@ -60,7 +60,24 @@ serve(async (req) => {
       "Authorization": `Bearer ${serviceRoleKey}`,
     };
 
-    // 1. 直近の会話履歴を取得（古い順に変換）
+    // 1. 長期記憶（memories）を取得（重要度が高い順・新しい順で最大20件）
+    const memoriesRes = await fetch(
+      `${supabaseUrl}/rest/v1/memories?user_id=eq.${FIXED_USER_ID}&select=memory,category,importance&order=importance.desc,created_at.desc&limit=20`,
+      { headers: dbHeaders },
+    );
+    const memoryRows = memoriesRes.ok ? await memoriesRes.json() : [];
+    const memoryList = Array.isArray(memoryRows)
+      ? memoryRows
+          .map((row) => (typeof row?.memory === "string" ? row.memory.trim() : ""))
+          .filter(Boolean)
+      : [];
+
+    const systemPrompt =
+      memoryList.length > 0
+        ? `${baseSystemPrompt}\n\n【あなたが覚えている大切な思い出・相手の情報】\n${memoryList.map((m) => `・${m}`).join("\n")}\n\n会話の流れに合うときは、これらの思い出を自然に踏まえて話してください。`
+        : baseSystemPrompt;
+
+    // 2. 直近の会話履歴を取得（古い順に変換）
     const historyRes = await fetch(
       `${supabaseUrl}/rest/v1/messages?user_id=eq.${FIXED_USER_ID}&select=role,content,created_at&order=created_at.desc&limit=16`,
       { headers: dbHeaders },
@@ -80,7 +97,7 @@ serve(async (req) => {
       parts: [{ text: message }],
     });
 
-    // 2. Gemini に送信
+    // 3. Gemini に送信
     const geminiRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
@@ -107,7 +124,24 @@ serve(async (req) => {
       data?.candidates?.[0]?.content?.parts?.[0]?.text ??
       "ごめんね、うまく返事を作れなかったみたい。もう一度話しかけてくれる？";
 
-    // 3. ユーザー発言と美咲の返信を messages に保存
+    // 4. 「覚えておいて」「忘れないで」などを含む発言なら長期記憶（memories）に保存
+    const shouldSaveMemory = /(覚えて|おぼえて|忘れないで|わすれないで|メモして)/.test(message);
+    if (shouldSaveMemory) {
+      await fetch(`${supabaseUrl}/rest/v1/memories`, {
+        method: "POST",
+        headers: { ...dbHeaders, "Prefer": "return=minimal" },
+        body: JSON.stringify([
+          {
+            user_id: FIXED_USER_ID,
+            memory: message.trim(),
+            category: "user_request",
+            importance: 3,
+          },
+        ]),
+      });
+    }
+
+    // 5. ユーザー発言と美咲の返信を messages に保存
     const insertRes = await fetch(`${supabaseUrl}/rest/v1/messages`, {
       method: "POST",
       headers: { ...dbHeaders, "Prefer": "return=minimal" },
