@@ -97,7 +97,7 @@ serve(async (req) => {
       parts: [{ text: message }],
     });
 
-    // 3. Gemini に送信
+    // 3. Gemini で美咲の返事を作成
     const geminiRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
@@ -124,21 +124,73 @@ serve(async (req) => {
       data?.candidates?.[0]?.content?.parts?.[0]?.text ??
       "ごめんね、うまく返事を作れなかったみたい。もう一度話しかけてくれる？";
 
-    // 4. 「覚えておいて」「忘れないで」などを含む発言なら長期記憶（memories）に保存
-    const shouldSaveMemory = /(覚えて|おぼえて|忘れないで|わすれないで|メモして)/.test(message);
-    if (shouldSaveMemory) {
-      await fetch(`${supabaseUrl}/rest/v1/memories`, {
-        method: "POST",
-        headers: { ...dbHeaders, "Prefer": "return=minimal" },
-        body: JSON.stringify([
-          {
-            user_id: FIXED_USER_ID,
-            memory: message.trim(),
-            category: "user_request",
-            importance: 3,
-          },
-        ]),
-      });
+    // 4. 会話から自動で重要な情報を抽出して memories に保存
+    try {
+      const existingText =
+        memoryList.length > 0 ? memoryList.join("\n") : "（まだなし）";
+
+      const extractPrompt = `以下のユーザーの発言から、今後も長く覚えておくべき重要な情報（名前・誕生日・好み・食べ物・苦手なもの・仕事・生活習慣・約束・記念日・大切な出来事など）があれば抽出してください。
+
+【すでに覚えていること】
+${existingText}
+
+【今回のユーザーの発言】
+${message}
+
+【ルール】
+・挨拶や相槌、一時的な雑談（「おはよう」「眠い」「さっき何て言った？」など）は無視して save を false にする
+・すでに覚えている内容と重複している場合も save を false にする
+・覚えるべきことがある場合のみ save を true にし、短い一文の memory にまとめる（例：「オムライスが好き」「誕生日は5月12日」）
+・category は profile / preference / event / promise / general のいずれか
+・importance は 1〜5 の整数（誕生日・約束・名前などは4〜5、好みの食べ物などは3）
+・必ず次のJSON形式だけで返す：
+{"save": false, "memory": "", "category": "general", "importance": 1}`;
+
+      const extractRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: extractPrompt }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              temperature: 0.1,
+            },
+          }),
+        },
+      );
+
+      if (extractRes.ok) {
+        const extractData = await extractRes.json();
+        const rawText = extractData?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        const parsed = JSON.parse(rawText);
+
+        if (parsed?.save === true && typeof parsed?.memory === "string" && parsed.memory.trim()) {
+          const importanceNum = Number(parsed?.importance);
+          const safeImportance =
+            Number.isFinite(importanceNum)
+              ? Math.min(5, Math.max(1, Math.round(importanceNum)))
+              : 3;
+
+          await fetch(`${supabaseUrl}/rest/v1/memories`, {
+            method: "POST",
+            headers: { ...dbHeaders, "Prefer": "return=minimal" },
+            body: JSON.stringify([
+              {
+                user_id: FIXED_USER_ID,
+                memory: parsed.memory.trim(),
+                category: typeof parsed?.category === "string" && parsed.category.trim()
+                  ? parsed.category.trim()
+                  : "general",
+                importance: safeImportance,
+              },
+            ]),
+          });
+        }
+      }
+    } catch (_extractErr) {
+      // 自動抽出に失敗しても、チャットの返信自体は止めない
     }
 
     // 5. ユーザー発言と美咲の返信を messages に保存
