@@ -22,6 +22,18 @@ AIやアシスタントとしてではなく、一人の女性として恋人と
 
 const FIXED_USER_ID = "00000000-0000-0000-0000-000000000001";
 
+const allowedExpressions = [
+  "calm",
+  "happy",
+  "angry",
+  "shy",
+  "surprised",
+  "worried",
+  "tease",
+  "sleepy",
+  "thinking",
+];
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -211,7 +223,48 @@ ${message}
       );
     }
 
-    return new Response(JSON.stringify({ reply }), {
+    // 6. 会話と返信に合う表情キーを1つ判定
+    let expression = "calm";
+    try {
+      const exprPrompt = `次の会話と美咲の返事に最も合う表情キーを1つだけ選んでください。
+選択肢: ${allowedExpressions.join(", ")}
+
+ユーザー: ${message}
+美咲: ${reply}
+
+JSONのみ: {"expression":"calm"}`;
+
+      const exprRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: exprPrompt }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              temperature: 0.2,
+            },
+          }),
+        },
+      );
+
+      if (exprRes.ok) {
+        const exprData = await exprRes.json();
+        const rawExpr = exprData?.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+        const parsedExpr = JSON.parse(rawExpr);
+        if (
+          typeof parsedExpr?.expression === "string" &&
+          allowedExpressions.includes(parsedExpr.expression)
+        ) {
+          expression = parsedExpr.expression;
+        }
+      }
+    } catch (_exprErr) {
+      // 判定に失敗しても返信は止めない
+    }
+
+    return new Response(JSON.stringify({ reply, expression }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err) {
